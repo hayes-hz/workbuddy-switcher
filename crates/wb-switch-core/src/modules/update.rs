@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 /// 本程序对应的仓库。
-pub const REPO: &str = "huerz/workbuddy-switcher";
+pub const REPO: &str = "hayes-hz/workbuddy-switcher";
 
 /// 当前版本（与 Cargo.toml 保持一致）。
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");

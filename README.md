@@ -1,5 +1,27 @@
 # wb-switcher
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/hayes-hz/workbuddy-switcher)](https://github.com/hayes-hz/workbuddy-switcher/releases)
+[![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange.svg)](#构建)
+[![Platform](https://img.shields.io/badge/platform-Windows-blue.svg)](#)
+
+**WorkBuddy / CodeBuddy 多账号切换器：Rust + egui + SQLite 原生重写，单个 exe、没有 WebView，在本机多个账号之间一键切换登录态。**
+
+- **一键切换**：备份 → 关闭客户端 → 写认证文件 → 重启客户端，带进度与逐步结果
+- **账号库**：SQLite 本地存储，支持导入本机登录、粘贴导入、导出、备注、删除
+- **双档位**：国内版与国际版各自独立的登录态文件与账号分区
+- **可追溯**：切换日志记录成功/失败与备份路径；首次启动自动迁移旧项目数据；内置版本检查
+- **命令行**：`--status` / `--list` / `--switch <uid|id>`
+
+## 快速开始
+
+1. 从 [Releases](https://github.com/hayes-hz/workbuddy-switcher/releases) 下载，或源码构建：`cargo build --release`，产物为 `target/release/wb-switcher.exe`
+2. 先在 WorkBuddy 客户端登录一个账号，打开 wb-switcher 点「导入本机登录」
+3. 换另一个账号登录客户端后再次导入，点目标账号的「切换」即可
+
+> 非官方项目，与腾讯及原项目作者无关。账号 token 在本地明文存储，不要分享导出的凭据。完整说明见下文。
+
+
 WorkBuddy / CodeBuddy 账号切换器的**原生重写**：Rust + egui + SQLite，单 exe，没有 WebView。
 
 原项目 [changexbc/workbuddy-switch](https://github.com/changexbc/workbuddy-switch) 是 Tauri 2 + React 的桌面应用（Rust 内核 + 网页前端）。本项目把界面换成 egui、把账号存储从整文件 JSON 换成 SQLite，重新实现同一件事：**在本机多个 WorkBuddy 账号之间一键切换登录态**。
