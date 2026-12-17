@@ -13,11 +13,23 @@ use super::config::{normalize_image_name, store_dir};
 use super::variant::Variant;
 
 /// 进程是否在运行。
+///
+/// 同时匹配 launcher（`WorkBuddy.exe`）与 5.13 起版本化布局的主进程
+/// （`versions/<ver>/WorkBuddy-app.exe`），否则客户端在跑也会被判成「未运行」，
+/// 跳过关闭直接写认证文件，内存里的旧登录态会把文件覆盖回去。
 pub fn is_running(variant: Variant) -> bool {
-    let target = normalize_image_name(variant.image_name());
     running_images()
         .iter()
-        .any(|image| normalize_image_name(image) == target)
+        .any(|image| image_matches(variant, image))
+}
+
+/// 进程映像名是否属于该档位（含 launcher 与 `-app` 主进程）。
+pub fn image_matches(variant: Variant, image: &str) -> bool {
+    let normalized = normalize_image_name(image);
+    variant
+        .process_names()
+        .iter()
+        .any(|name| normalize_image_name(name) == normalized)
 }
 
 /// 关闭客户端并等待其退出。
@@ -189,15 +201,21 @@ fn running_images() -> Vec<String> {
 
 #[cfg(target_os = "windows")]
 fn terminate(variant: Variant) -> Result<(), String> {
-    let image = format!("{}.exe", variant.image_name());
     // 先温和关闭：WorkBuddy 对 WM_CLOSE 会正常落盘；对无窗口进程 taskkill 直接失败。
-    let image = image.as_str();
-    let _ = hidden(Command::new("taskkill").args(["/IM", image, "/T"])).output();
+    // 5.13 起 launcher（WorkBuddy.exe）退出后主进程 WorkBuddy-app.exe 仍在跑，
+    // 两个映像名都要覆盖，否则关不干净。
+    for name in variant.process_names() {
+        let image = format!("{name}.exe");
+        let _ = hidden(Command::new("taskkill").args(["/IM", &image, "/T"])).output();
+    }
     std::thread::sleep(Duration::from_millis(800));
     if is_running(variant) {
-        hidden(Command::new("taskkill").args(["/IM", image, "/T", "/F"]))
-            .output()
-            .map_err(|error| format!("调用 taskkill 失败：{error}"))?;
+        for name in variant.process_names() {
+            let image = format!("{name}.exe");
+            hidden(Command::new("taskkill").args(["/IM", &image, "/T", "/F"]))
+                .output()
+                .map_err(|error| format!("调用 taskkill 失败：{error}"))?;
+        }
     }
     Ok(())
 }
@@ -345,5 +363,29 @@ mod tests {
         assert_eq!(parse_legacy_exe_json("not json", Variant::Cn), None);
         assert_eq!(parse_legacy_exe_json(r#"{"cn": "  "}"#, Variant::Cn), None);
         assert_eq!(parse_legacy_exe_json("{}", Variant::Cn), None);
+    }
+
+    #[test]
+    fn image_matches_covers_versioned_main_process() {
+        assert!(image_matches(Variant::Cn, "WorkBuddy.exe"));
+        assert!(image_matches(Variant::Cn, "WorkBuddy-app.exe"));
+        assert!(image_matches(Variant::Cn, "\"WorkBuddy-app.EXE\""));
+        assert!(image_matches(Variant::Ai, "WorkBuddyAI.exe"));
+        assert!(image_matches(Variant::Ai, "WorkBuddyAI-app.exe"));
+        // 更新服务、分享目标等附属进程不属于主程序，不能误杀。
+        assert!(!image_matches(Variant::Cn, "WorkBuddyUpdateService.exe"));
+        assert!(!image_matches(Variant::Cn, "WorkBuddyShareTarget.exe"));
+        assert!(!image_matches(Variant::Ai, "WorkBuddy-app.exe"));
+    }
+
+    /// 本机诊断：需要 WorkBuddy 正在运行，默认忽略，CI 不受影响。
+    /// 手动运行：`cargo test -p wb-switch-core detects_running_workbuddy -- --ignored`
+    #[test]
+    #[ignore = "需要本机 WorkBuddy 正在运行"]
+    fn detects_running_workbuddy() {
+        assert!(
+            is_running(Variant::Cn),
+            "应识别到运行中的 WorkBuddy-app.exe"
+        );
     }
 }

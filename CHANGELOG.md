@@ -1,5 +1,11 @@
 # 更新日志
 
+## 0.3.1（2026-12-17）
+
+### 修复
+
+- **切换不生效**：WorkBuddy 5.13 起主进程改为 `versions/<ver>/WorkBuddy-app.exe`（`WorkBuddy.exe` 只是 launcher），旧逻辑只按 `WorkBuddy.exe` 判断运行状态，客户端在跑时被误判为「未运行」——跳过关闭直接写认证文件，客户端内存里的旧登录态随后把文件覆盖回去。现在进程探测与关闭同时覆盖 `WorkBuddy.exe` 与 `WorkBuddy-app.exe`（国际版同理 `WorkBuddyAI` / `WorkBuddyAI-app`），更新服务 / 分享目标等附属进程不受影响。
+
 ## 0.3.0（2026-12-17）· 二开优化
 
 基线：0.2.1（`UPSTREAM_REF = 482a0d5`）。改动全部在本仓库内，不改变认证文件格式与数据库 schema。

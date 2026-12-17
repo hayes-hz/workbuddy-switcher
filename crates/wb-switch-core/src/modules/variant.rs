@@ -99,6 +99,18 @@ impl Variant {
         }
     }
 
+    /// 运行期可能出现的全部进程映像名（不含 `.exe`）。
+    ///
+    /// WorkBuddy 5.13 起改为版本化布局：`WorkBuddy.exe` 只是 launcher，真正常驻的是
+    /// `versions/<ver>/WorkBuddy-app.exe`（Electron 主进程与子进程同名）。进程探测与
+    /// 关闭必须同时覆盖两者，否则客户端在跑也会被判成「未运行」。
+    pub fn process_names(self) -> [&'static str; 2] {
+        match self {
+            Self::Cn => ["WorkBuddy", "WorkBuddy-app"],
+            Self::Ai => ["WorkBuddyAI", "WorkBuddyAI-app"],
+        }
+    }
+
     /// 客户端展示名。
     pub fn app_name(self) -> &'static str {
         match self {
@@ -181,6 +193,15 @@ mod tests {
         assert_eq!(
             Variant::Ai.backup_file_name("20261206T120000"),
             "workbuddy-desktop-ai.20261206T120000.info"
+        );
+    }
+
+    #[test]
+    fn process_names_cover_launcher_and_app() {
+        assert_eq!(Variant::Cn.process_names(), ["WorkBuddy", "WorkBuddy-app"]);
+        assert_eq!(
+            Variant::Ai.process_names(),
+            ["WorkBuddyAI", "WorkBuddyAI-app"]
         );
     }
 }
