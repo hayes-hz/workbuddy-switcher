@@ -27,6 +27,22 @@ pub struct SwitchLog {
     pub backup_path: Option<String>,
 }
 
+/// 旧版 `accounts.json` 同步结果。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LegacySync {
+    /// 账号库里没有、本次新增的账号数。
+    pub imported: usize,
+    /// 已存在、本次用更新的凭据刷新过的账号数。
+    pub updated: usize,
+}
+
+impl LegacySync {
+    /// 本次是否有任何变化。
+    pub fn changed(&self) -> bool {
+        self.imported > 0 || self.updated > 0
+    }
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -378,44 +394,85 @@ CREATE TABLE IF NOT EXISTS meta (
     // 旧版 JSON 迁移
     // ------------------------------------------------------------------
 
-    /// 导入原项目 `~/.wb-switch/accounts.json`（幂等，按 uid / id 去重）。
-    pub fn import_legacy_json(&self) -> Result<usize, String> {
+    /// 同步原项目 `~/.wb-switch/accounts.json`（幂等）：
+    /// - 库里没有的账号按 uid 去重后新增；
+    /// - 库里已有、且旧版到期时间更晚的账号，只刷新凭据与展示字段，保留本地 id、备注、
+    ///   显示偏好与切换记录。
+    pub fn import_legacy_json(&self) -> Result<LegacySync, String> {
         self.import_legacy_json_at(&super::config::store_dir().join("accounts.json"))
     }
 
-    pub fn import_legacy_json_at(&self, path: &Path) -> Result<usize, String> {
+    pub fn import_legacy_json_at(&self, path: &Path) -> Result<LegacySync, String> {
         let Ok(text) = std::fs::read_to_string(path) else {
-            return Ok(0);
+            return Ok(LegacySync::default());
         };
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
-            return Ok(0);
+            return Ok(LegacySync::default());
         };
         let Some(items) = value.as_array() else {
-            return Ok(0);
+            return Ok(LegacySync::default());
         };
 
         let existing = self.accounts()?;
-        let mut imported = 0usize;
+        let mut sync = LegacySync::default();
         for item in items {
-            let Some(mut account) = account_from_legacy(item) else {
+            let Some(incoming) = account_from_legacy(item) else {
                 continue;
             };
-            if existing
+
+            if let Some(current) = existing
                 .iter()
-                .any(|candidate| same_identity(candidate, &account))
+                .find(|candidate| same_identity(candidate, &incoming))
             {
+                // 旧版客户端会定时刷新 token；只有旧版到期时间更晚才覆盖，避免拿旧凭据
+                // 冲掉本程序刚写入或扫码得到的新凭据。
+                let newer = match (incoming.expires_at, current.expires_at) {
+                    (Some(new), Some(old)) => new > old,
+                    (Some(_), None) => true,
+                    _ => false,
+                };
+                if !newer {
+                    continue;
+                }
+                let mut merged = current.clone();
+                merged.access_token = incoming.access_token;
+                merged.refresh_token = incoming.refresh_token.or(merged.refresh_token);
+                merged.expires_at = incoming.expires_at;
+                merged.refresh_expires_at =
+                    incoming.refresh_expires_at.or(merged.refresh_expires_at);
+                merged.domain = incoming.domain.or(merged.domain);
+                merged.token_type = incoming.token_type;
+                merged.auth_raw = incoming.auth_raw;
+                merged.profile_raw = incoming.profile_raw;
+                if incoming.nickname.is_some() {
+                    merged.nickname = incoming.nickname;
+                }
+                if incoming.email.is_some() {
+                    merged.email = incoming.email;
+                }
+                if incoming.phone.is_some() {
+                    merged.phone = incoming.phone;
+                }
+                if incoming.enterprise_name.is_some() {
+                    merged.enterprise_name = incoming.enterprise_name;
+                }
+                merged.updated_at = now_ms();
+                self.save(&merged)?;
+                sync.updated += 1;
                 continue;
             }
+
+            let mut incoming = incoming;
             if existing
                 .iter()
-                .any(|candidate| candidate.id == account.id && !account.id.trim().is_empty())
+                .any(|candidate| candidate.id == incoming.id && !incoming.id.trim().is_empty())
             {
-                account.id = new_id();
+                incoming.id = new_id();
             }
-            self.save(&account)?;
-            imported += 1;
+            self.save(&incoming)?;
+            sync.imported += 1;
         }
-        Ok(imported)
+        Ok(sync)
     }
 }
 
@@ -686,11 +743,111 @@ mod tests {
         let first = tmp.store.import_legacy_json_at(&legacy).unwrap();
         let second = tmp.store.import_legacy_json_at(&legacy).unwrap();
 
-        assert_eq!(first, 1);
-        assert_eq!(second, 0, "重复导入必须幂等");
+        assert_eq!(
+            first,
+            LegacySync {
+                imported: 1,
+                updated: 0
+            }
+        );
+        assert_eq!(
+            second,
+            LegacySync {
+                imported: 0,
+                updated: 0
+            },
+            "重复导入必须幂等"
+        );
         let loaded = tmp.store.accounts().unwrap();
         assert_eq!(loaded[0].variant, Variant::Ai);
         assert_eq!(loaded[0].expires_at, Some(1_800_000_000_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_json_refreshes_newer_credentials_and_keeps_local_fields() {
+        let tmp = TempStore::new();
+        let mut local = account("u-1", "AT-OLD");
+        local.note = Some("工作号".into());
+        local.display_field = DisplayField::Note;
+        local.expires_at = Some(1_000);
+        let saved = tmp.store.upsert_collected(local).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("wb-switch-legacy-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("accounts.json");
+        std::fs::write(
+            &legacy,
+            serde_json::json!([{
+                "id": "legacy-id",
+                "uid": "u-1",
+                "nickname": "新昵称",
+                "variant": "cn",
+                "access_token": "AT-NEW",
+                "refresh_token": "RT-NEW",
+                "expiresAt": 2_000i64
+            }])
+            .to_string(),
+        )
+        .unwrap();
+
+        let sync = tmp.store.import_legacy_json_at(&legacy).unwrap();
+        assert_eq!(
+            sync,
+            LegacySync {
+                imported: 0,
+                updated: 1
+            }
+        );
+
+        let loaded = tmp.store.accounts().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, saved.id, "本地 id 不能被旧版 id 覆盖");
+        assert_eq!(loaded[0].access_token, Value::String("AT-NEW".into()));
+        assert_eq!(
+            loaded[0].refresh_token,
+            Some(Value::String("RT-NEW".into()))
+        );
+        assert_eq!(loaded[0].expires_at, Some(2_000));
+        assert_eq!(loaded[0].nickname.as_deref(), Some("新昵称"));
+        assert_eq!(loaded[0].note.as_deref(), Some("工作号"));
+        assert_eq!(loaded[0].display_field, DisplayField::Note);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_json_does_not_downgrade_newer_token() {
+        let tmp = TempStore::new();
+        let mut local = account("u-1", "AT-DB");
+        local.expires_at = Some(5_000);
+        tmp.store.upsert_collected(local).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("wb-switch-legacy-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("accounts.json");
+        std::fs::write(
+            &legacy,
+            serde_json::json!([{
+                "id": "legacy-id",
+                "uid": "u-1",
+                "variant": "cn",
+                "access_token": "AT-OLD",
+                "expiresAt": 2_000i64
+            }])
+            .to_string(),
+        )
+        .unwrap();
+
+        let sync = tmp.store.import_legacy_json_at(&legacy).unwrap();
+        assert_eq!(
+            sync,
+            LegacySync {
+                imported: 0,
+                updated: 0
+            }
+        );
+        let loaded = tmp.store.accounts().unwrap();
+        assert_eq!(loaded[0].access_token, Value::String("AT-DB".into()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

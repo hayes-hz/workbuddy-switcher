@@ -88,6 +88,38 @@ pub fn expiry_text(expires_at: Option<i64>) -> (String, Option<i64>) {
     }
 }
 
+/// 解析窗口尺寸字符串 `宽x高`（egui 逻辑点）。格式非法或超出合理范围返回 None。
+pub fn parse_size(raw: &str) -> Option<[f32; 2]> {
+    let (width, height) = raw.trim().split_once(['x', 'X'])?;
+    let width: f32 = width.trim().parse().ok()?;
+    let height: f32 = height.trim().parse().ok()?;
+    if !(480.0..=10_000.0).contains(&width) || !(360.0..=10_000.0).contains(&height) {
+        return None;
+    }
+    Some([width, height])
+}
+
+/// 窗口尺寸序列化为 `宽x高`。
+pub fn format_size(size: [f32; 2]) -> String {
+    format!("{:.0}x{:.0}", size[0], size[1])
+}
+
+/// 解析窗口位置字符串 `x,y`（屏幕逻辑点）。越界（例如显示器已拔掉）返回 None。
+pub fn parse_pos(raw: &str) -> Option<[f32; 2]> {
+    let (x, y) = raw.trim().split_once(',')?;
+    let x: f32 = x.trim().parse().ok()?;
+    let y: f32 = y.trim().parse().ok()?;
+    if !(-10_000.0..=20_000.0).contains(&x) || !(-10_000.0..=20_000.0).contains(&y) {
+        return None;
+    }
+    Some([x, y])
+}
+
+/// 窗口位置序列化为 `x,y`。
+pub fn format_pos(pos: [f32; 2]) -> String {
+    format!("{:.0},{:.0}", pos[0], pos[1])
+}
+
 /// 进程名去扩展名、小写化，便于跨平台比较。
 pub fn normalize_image_name(name: &str) -> String {
     let name = name.trim().trim_matches('"').to_ascii_lowercase();
@@ -121,5 +153,23 @@ mod tests {
     fn image_name_normalization_ignores_case_and_extension() {
         assert_eq!(normalize_image_name("WorkBuddy.EXE"), "workbuddy");
         assert_eq!(normalize_image_name(" \"WorkBuddyAI\" "), "workbuddyai");
+    }
+
+    #[test]
+    fn window_size_round_trip_and_rejects_garbage() {
+        assert_eq!(parse_size("980x660"), Some([980.0, 660.0]));
+        assert_eq!(parse_size(" 1180X760 "), Some([1180.0, 760.0]));
+        assert_eq!(format_size([980.0, 660.0]), "980x660");
+        assert_eq!(parse_size("0x0"), None);
+        assert_eq!(parse_size("abc"), None);
+        assert_eq!(parse_size(""), None);
+    }
+
+    #[test]
+    fn window_pos_round_trip_and_rejects_out_of_range() {
+        assert_eq!(parse_pos("120,80"), Some([120.0, 80.0]));
+        assert_eq!(format_pos([120.0, 80.0]), "120,80");
+        assert_eq!(parse_pos("-32000,-32000"), None);
+        assert_eq!(parse_pos("120"), None);
     }
 }

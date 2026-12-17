@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use super::config::normalize_image_name;
+use serde_json::Value;
+
+use super::config::{normalize_image_name, store_dir};
 use super::variant::Variant;
 
 /// 进程是否在运行。
@@ -73,8 +75,13 @@ pub fn launch(variant: Variant, exe: &Path) -> Result<(), String> {
     }
 }
 
-/// 定位客户端可执行文件：常见安装路径 → 注册表（仅 Windows）。
+/// 定位客户端可执行文件：旧版共享配置 → 常见安装路径 → 注册表（仅 Windows）。
 pub fn find_exe(variant: Variant) -> Option<PathBuf> {
+    // 与原项目共享的 `workbuddy_exe.json` 记录过用户实际选择的安装位置（例如装在
+    // D:\Software 这类非默认目录），优先级高于猜测常见路径。
+    if let Some(path) = legacy_exe_path(variant) {
+        return Some(path);
+    }
     for candidate in candidate_paths(variant) {
         if candidate.is_file() {
             return Some(candidate);
@@ -87,6 +94,25 @@ pub fn find_exe(variant: Variant) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// 读取旧版共享配置 `workbuddy_exe.json` 中记录的客户端路径（文件存在且可执行文件在盘上）。
+pub fn legacy_exe_path(variant: Variant) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(store_dir().join("workbuddy_exe.json")).ok()?;
+    let path = parse_legacy_exe_json(&text, variant)?;
+    path.is_file().then_some(path)
+}
+
+/// 从 `workbuddy_exe.json` 文本中解析指定档位的路径，不检查文件是否存在。
+///
+/// 结构：`{"cn": "D:\\Software\\WorkBuddy\\WorkBuddy.exe", "ai": "..."}`，键与 `Variant::as_str` 一致。
+pub fn parse_legacy_exe_json(text: &str, variant: Variant) -> Option<PathBuf> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let raw = value.get(variant.as_str()).and_then(Value::as_str)?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(raw))
 }
 
 /// 常见安装路径（按优先级）。
@@ -298,4 +324,26 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
         Command::new("xdg-open").arg(url).spawn()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_exe_json_picks_matching_variant() {
+        let text = r#"{"cn": "D:\\Software\\WorkBuddy\\WorkBuddy.exe"}"#;
+        assert_eq!(
+            parse_legacy_exe_json(text, Variant::Cn),
+            Some(PathBuf::from(r"D:\Software\WorkBuddy\WorkBuddy.exe"))
+        );
+        assert_eq!(parse_legacy_exe_json(text, Variant::Ai), None);
+    }
+
+    #[test]
+    fn legacy_exe_json_tolerates_bad_input() {
+        assert_eq!(parse_legacy_exe_json("not json", Variant::Cn), None);
+        assert_eq!(parse_legacy_exe_json(r#"{"cn": "  "}"#, Variant::Cn), None);
+        assert_eq!(parse_legacy_exe_json("{}", Variant::Cn), None);
+    }
 }
