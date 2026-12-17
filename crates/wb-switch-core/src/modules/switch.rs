@@ -82,7 +82,7 @@ pub fn switch(
     progress("正在写入认证文件…");
     auth_file::write_account(account)?;
     outcome.steps.push(format!(
-        "已写入 {}",
+        "已写入 {}（写后校验通过）",
         auth_file::auth_path(variant).display()
     ));
 

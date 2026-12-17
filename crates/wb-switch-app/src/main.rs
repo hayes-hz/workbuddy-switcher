@@ -3,8 +3,8 @@
 //! 启动参数：
 //!   （无）            打开图形界面
 //!   --status         终端输出本机当前登录账号
-//!   --list           终端列出账号库
-//!   --switch <账户>  终端直接切换（匹配 uid 或本地 id）
+//!   --list           终端列出账号库（标注当前登录与到期剩余）
+//!   --switch <账户>  终端直接切换（id / uid / 备注 / 昵称 / 邮箱 / 手机号，支持模糊匹配）
 //!   --version        版本号
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -13,9 +13,12 @@ mod app;
 mod ui;
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use wb_switch_core::modules::account::tokens_match;
 use wb_switch_core::modules::auth_file;
-use wb_switch_core::modules::config::fmt_ts_opt;
+use wb_switch_core::modules::config::{expiry_text, fmt_ts_opt, parse_pos, parse_size};
+use wb_switch_core::modules::lookup;
 use wb_switch_core::modules::store::Store;
 use wb_switch_core::modules::switch::{self, Options};
 use wb_switch_core::modules::update::CURRENT_VERSION;
@@ -42,7 +45,7 @@ fn main() -> ExitCode {
             "--switch" | "switch" => {
                 attach_console();
                 let Some(target) = args.get(1) else {
-                    return fail("用法：--switch <uid 或账号 id>");
+                    return fail("用法：--switch <id / uid / 备注 / 昵称 / 邮箱 / 手机号>");
                 };
                 return match run_switch(target) {
                     Ok(()) => ExitCode::SUCCESS,
@@ -67,11 +70,17 @@ fn main() -> ExitCode {
 }
 
 fn run_gui() -> ExitCode {
+    let (size, pos) = load_window_geometry();
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size(size.unwrap_or([980.0, 680.0]))
+        .with_min_inner_size([720.0, 480.0])
+        .with_title("wb-switcher")
+        .with_icon(Arc::new(icon_data()));
+    if let Some(pos) = pos {
+        viewport = viewport.with_position(pos);
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([780.0, 580.0])
-            .with_min_inner_size([620.0, 420.0])
-            .with_title("wb-switcher"),
+        viewport,
         ..Default::default()
     };
 
@@ -85,6 +94,25 @@ fn run_gui() -> ExitCode {
     }
 }
 
+/// 窗口图标：原创图标（128x128 RGBA 原始像素，与 `assets/icon.png` 同源）。
+fn icon_data() -> eframe::egui::IconData {
+    eframe::egui::IconData {
+        rgba: ui::ICON_RGBA.to_vec(),
+        width: ui::ICON_SIZE,
+        height: ui::ICON_SIZE,
+    }
+}
+
+/// 读取上次保存的窗口尺寸与位置；没有记录或数据库打不开时返回 (None, None)。
+fn load_window_geometry() -> (Option<[f32; 2]>, Option<[f32; 2]>) {
+    let Ok(store) = Store::open_default() else {
+        return (None, None);
+    };
+    let size = store.meta("window.size").and_then(|raw| parse_size(&raw));
+    let pos = store.meta("window.pos").and_then(|raw| parse_pos(&raw));
+    (size, pos)
+}
+
 fn fail(message: &str) -> ExitCode {
     eprintln!("{message}");
     ExitCode::FAILURE
@@ -96,8 +124,8 @@ fn print_help() {
          \n\
          不带参数启动图形界面。\n\
          --status         显示本机当前登录账号\n\
-         --list           列出账号库\n\
-         --switch <账户>  直接切换（匹配 uid 或本地 id）\n\
+         --list           列出账号库（标注当前登录与到期剩余）\n\
+         --switch <账户>  直接切换：支持 id、uid、备注、昵称、邮箱、手机号（模糊匹配）\n\
          --version        版本号"
     );
 }
@@ -118,9 +146,14 @@ fn print_status() -> Result<(), String> {
                 if let Some(domain) = &current.domain {
                     println!("  域名     {domain}");
                 }
-                println!("  到期     {}", fmt_ts_opt(current.expires_at));
+                println!(
+                    "  到期     {}（{}）",
+                    fmt_ts_opt(current.expires_at),
+                    expiry_text(current.expires_at).0
+                );
                 let matched = accounts.iter().any(|account| {
-                    account.variant == variant && account.access_token == current.access_token
+                    account.variant == variant
+                        && tokens_match(&account.access_token, &current.access_token)
                 });
                 if !matched {
                     println!("  （该登录态尚未加入账号库）");
@@ -143,14 +176,24 @@ fn print_list() -> Result<(), String> {
         println!("账号库为空");
         return Ok(());
     }
+    let current_tokens: Vec<serde_json::Value> = Variant::ALL
+        .iter()
+        .filter_map(|variant| auth_file::import_current(*variant))
+        .map(|account| account.access_token)
+        .collect();
     for account in accounts {
+        let is_current = current_tokens
+            .iter()
+            .any(|token| tokens_match(token, &account.access_token));
         println!(
-            "{}  {:<6}  {:<28}  uid={}  到期={}",
+            "{}  {:<6}  {:<28}  uid={}  到期={}（{}）{}",
             account.id,
             account.variant.label(),
             account.title(),
             account.uid.as_deref().unwrap_or("-"),
-            fmt_ts_opt(account.expires_at)
+            fmt_ts_opt(account.expires_at),
+            expiry_text(account.expires_at).0,
+            if is_current { "  ← 当前" } else { "" }
         );
     }
     Ok(())
@@ -159,11 +202,7 @@ fn print_list() -> Result<(), String> {
 fn run_switch(target: &str) -> Result<(), String> {
     let store = Store::open_default()?;
     let accounts = store.accounts()?;
-    let account = accounts
-        .iter()
-        .find(|account| account.uid.as_deref() == Some(target) || account.id == target)
-        .ok_or_else(|| format!("账号不存在：{target}"))?
-        .clone();
+    let account = lookup::resolve_account(&accounts, target).map_err(|error| error.message())?;
 
     let exe = store
         .meta(&format!("exe.{}", account.variant.as_str()))

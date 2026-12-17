@@ -1,47 +1,58 @@
 //! 日志页：切换历史。
 
-use eframe::egui;
+use eframe::egui::{self, RichText};
 
-use crate::app::App;
-use crate::ui;
-use wb_switch_core::modules::config::{fmt_ts, store_dir};
+use crate::app::{App, Level, Status};
+use crate::ui::{self, Palette};
+use wb_switch_core::modules::config::{backup_dir, fmt_ts, store_dir};
 
 pub fn page(app: &mut App, ui: &mut egui::Ui) {
+    let p = Palette::for_ui(ui);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("切换记录").strong());
+        ui.label(RichText::new("切换记录").size(16.0).strong().color(p.text));
+        ui::pill(ui, &format!("{} 条", app.logs.len()), p.muted, p.control_bg);
         ui.label(
-            egui::RichText::new(format!("共 {} 条（最多显示 200 条）", app.logs.len()))
-                .small()
-                .weak(),
+            RichText::new("最多显示最近 200 条")
+                .size(11.5)
+                .color(p.faint),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("打开备份目录").clicked() {
-                let _ = wb_switch_core::modules::process::reveal_dir(
-                    &wb_switch_core::modules::config::backup_dir(),
-                );
+            if ui::ghost_button(ui, "打开备份目录").clicked() {
+                let _ = wb_switch_core::modules::process::reveal_dir(&backup_dir());
             }
+            let can_clear = !app.logs.is_empty();
             if ui
-                .add_enabled(!app.logs.is_empty(), egui::Button::new("清空"))
+                .add_enabled_ui(can_clear, |ui| ui::ghost_button(ui, "清空"))
+                .inner
                 .clicked()
             {
                 match app.store.clear_logs() {
                     Ok(()) => {
-                        app.status = crate::app::Status::new("日志已清空", crate::app::Level::Ok);
+                        app.status = Status::new("日志已清空", Level::Ok);
                         app.refresh();
                     }
-                    Err(error) => {
-                        app.status = crate::app::Status::new(error, crate::app::Level::Err)
-                    }
+                    Err(error) => app.status = Status::new(error, Level::Err),
                 }
             }
         });
     });
-    ui.separator();
+    ui.add_space(10.0);
 
     if app.logs.is_empty() {
-        ui.add_space(30.0);
+        ui.add_space(36.0);
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("还没有切换记录").small().weak());
+            ui.label(
+                RichText::new("还没有切换记录")
+                    .size(14.5)
+                    .strong()
+                    .color(p.muted),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("切换账号后，成功 / 失败与备份路径会记录在这里")
+                    .size(12.0)
+                    .color(p.faint),
+            );
         });
         return;
     }
@@ -51,33 +62,54 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for log in &logs {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new(if log.ok { "成功" } else { "失败" })
-                            .small()
-                            .strong()
-                            .color(if log.ok { ui::OK } else { ui::DANGER }),
-                    );
-                    ui.label(egui::RichText::new(fmt_ts(log.at)).small().weak());
-                    ui::variant_badge(ui, log.variant);
-                    ui.label(egui::RichText::new(&log.account_name).small())
-                        .on_hover_text(format!("账号 id：{}", log.account_id));
-                    ui.label(egui::RichText::new(&log.message).small().weak());
-                    ui.label(egui::RichText::new(format!("#{}", log.id)).small().weak());
-                });
-                if let Some(backup) = &log.backup_path {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("备份 {backup}")).small().weak());
+                egui::Frame::new()
+                    .fill(p.surface)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            let (fg, text) = if log.ok {
+                                (ui::OK, "成功")
+                            } else {
+                                (ui::DANGER, "失败")
+                            };
+                            ui::pill(ui, text, fg, ui::soft(fg, p));
+                            ui.label(
+                                RichText::new(&log.account_name)
+                                    .size(13.5)
+                                    .strong()
+                                    .color(p.text),
+                            )
+                            .on_hover_text(format!("账号 id：{}", log.account_id));
+                            ui::variant_badge(ui, p, log.variant);
+                            ui.label(RichText::new(&log.message).size(12.0).color(p.muted));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(fmt_ts(log.at)).size(11.5).color(p.faint),
+                                    );
+                                },
+                            );
+                        });
+                        if let Some(backup) = &log.backup_path {
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(format!("备份 {backup}"))
+                                    .size(11.0)
+                                    .color(p.faint),
+                            );
+                        }
                     });
-                }
-                ui.separator();
+                ui.add_space(8.0);
             }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("数据目录：{}", store_dir().display()))
+                    .size(11.5)
+                    .color(p.faint),
+            );
         });
-
-    ui.add_space(2.0);
-    ui.label(
-        egui::RichText::new(format!("数据目录：{}", store_dir().display()))
-            .small()
-            .weak(),
-    );
 }

@@ -3,6 +3,7 @@
 pub mod account;
 pub mod auth_file;
 pub mod config;
+pub mod lookup;
 pub mod process;
 pub mod store;
 pub mod switch;
