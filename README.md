@@ -25,6 +25,8 @@
 
 ## 快速开始
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
 1. 从 [Releases](https://github.com/hayes-hz/workbuddy-switcher/releases) 下载，或源码构建：`cargo build --release`，产物为 `target/release/wb-switcher.exe`
 2. 先在 WorkBuddy 客户端登录一个账号，打开 wb-switcher 点「导入本机登录」
 3. 换另一个账号登录客户端后再次导入，点目标账号的「切换」即可
